@@ -38,12 +38,6 @@ def _cache_sender(user_id: str, name: str) -> None:
     _sender_name_cache[user_id] = name
 
 
-# Chat identifies people only as users/<numeric id>. Two lookups could turn
-# that into a name, and only one of them is dependable: the People directory
-# surface 403s for every caller whenever a Workspace domain disables external
-# directory sharing, while the Admin SDK resolves the id regardless. Results
-# are cached per process; misses are not, since a miss is usually a missing
-# scope rather than a missing person.
 _directory_index: Dict[str, str] = {}
 
 
@@ -53,7 +47,7 @@ async def _lookup_directory_user(directory_service, user_id: str) -> Optional[st
         return None
     try:
         user = await asyncio.to_thread(
-            directory_service.users().get(userKey=user_id).execute
+            directory_service.users().get(userKey=user_id, viewType="domain_public").execute
         )
     except HttpError as e:
         logger.debug(f"Directory lookup failed for {user_id}: {e}")

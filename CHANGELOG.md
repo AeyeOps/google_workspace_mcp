@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   resolve the server-assigned `groups/<id>` internally.
 
 ### Fixed
+- **Chat still showed numeric ids for callers who are not Workspace admins.**
+  Admin SDK `users.get` defaults to the admin view, which returns
+  `403 Not Authorized to access this resource/api` unless the caller holds
+  admin rights to read users, so `list_space_members`, `list_spaces` and
+  message senders fell back to `users/<id>` for everyone else. The lookup now
+  asks for `viewType=domain_public`, which any user in the domain can read and
+  which carries the name and primary email.
 - **`search_groups` rejected its own default.** Cloud Identity does not accept
   the `my_customer` alias the Admin SDK takes, so every call with the default
   `customer_id` returned `400 Request contains an invalid argument`. The alias
