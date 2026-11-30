@@ -42,18 +42,27 @@ _directory_index: Dict[str, str] = {}
 
 
 async def _lookup_directory_user(directory_service, user_id: str) -> Optional[str]:
-    """Resolve a numeric user id to "Display Name <email>" via the Admin SDK."""
+    """Resolve a numeric user id to "Display Name <email>" via the Admin SDK.
+
+    The admin view also returns users hidden from the directory; a caller
+    without admin rights gets 403 there and reads the domain's public view.
+    """
     if not directory_service or not user_id:
         return None
-    try:
-        user = await asyncio.to_thread(
-            directory_service.users().get(userKey=user_id, viewType="domain_public").execute
-        )
-    except HttpError as e:
-        logger.debug(f"Directory lookup failed for {user_id}: {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"Directory lookup error for {user_id}: {e}")
+    for view in ("admin_view", "domain_public"):
+        try:
+            user = await asyncio.to_thread(
+                directory_service.users().get(userKey=user_id, viewType=view).execute
+            )
+            break
+        except HttpError as e:
+            logger.debug(f"Directory lookup ({view}) failed for {user_id}: {e}")
+            if e.resp.status != 403:
+                return None
+        except Exception as e:
+            logger.debug(f"Directory lookup error for {user_id}: {e}")
+            return None
+    else:
         return None
 
     email = user.get("primaryEmail")
@@ -84,7 +93,7 @@ async def _resolve_user_id(directory_service, user_resource: str) -> str:
 
 
 async def _describe_unnamed_space(
-    chat_service, directory_service, space_id: str, space_type: str
+    chat_service, directory_service, space_id: str, space_type: str, caller_email: str
 ) -> str:
     """Label a DM or group chat by its other participants."""
     if space_type not in ("DIRECT_MESSAGE", "GROUP_CHAT") or not space_id:
@@ -93,7 +102,7 @@ async def _describe_unnamed_space(
         resp = await asyncio.to_thread(
             chat_service.spaces()
             .members()
-            .list(parent=space_id, pageSize=10, filter="member.type = 'HUMAN'")
+            .list(parent=space_id, pageSize=10, filter='member.type = "HUMAN"')
             .execute
         )
     except HttpError as e:
@@ -103,8 +112,11 @@ async def _describe_unnamed_space(
     names = []
     for m in resp.get("memberships", []):
         label = await _resolve_user_id(directory_service, (m.get("member") or {}).get("name", ""))
-        if label and not label.startswith("users/"):
-            names.append(label.split(" <")[0])
+        if not label or label.startswith("users/"):
+            continue
+        if label.rsplit("<", 1)[-1].rstrip(">").casefold() == caller_email.casefold():
+            continue
+        names.append(label.split(" <")[0])
     if not names:
         return "Unnamed Space"
     return "DM: " + ", ".join(names) if space_type == "DIRECT_MESSAGE" else "Group: " + ", ".join(names)
@@ -252,7 +264,7 @@ async def list_spaces(
         # identified by who is in it, so name it from its members — otherwise
         # every one of them reads "Unnamed Space" and the list is useless.
         space_name = space.get("displayName") or await _describe_unnamed_space(
-            chat_service, directory_service, space_id, space_type_actual
+            chat_service, directory_service, space_id, space_type_actual, user_google_email
         )
         output.append(f"- {space_name} (ID: {space_id}, Type: {space_type_actual})")
 
@@ -1283,8 +1295,9 @@ async def list_space_members(
     Args:
         space_id: The space resource name (e.g. spaces/AAAA...).
         page_size: Page size, 1-1000 (Chat API default 100).
-        filter: Optional server-side filter, e.g. "member.type = 'HUMAN'" or
-                "role = 'ROLE_MEMBER'". See Chat API docs for grammar.
+        filter: Optional server-side filter, e.g. 'member.type = "HUMAN"' or
+                'role = "ROLE_MEMBER"'. Values take double quotes.
+                See Chat API docs for grammar.
         show_invited: Include memberships in INVITED state (default False).
 
     Returns:
