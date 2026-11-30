@@ -32,19 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   resolve the server-assigned `groups/<id>` internally.
 
 ### Fixed
-- **Chat still showed numeric ids for callers who are not Workspace admins.**
+- **Chat showed numeric ids for callers who are not Workspace admins.**
   Admin SDK `users.get` defaults to the admin view, which returns
   `403 Not Authorized to access this resource/api` unless the caller holds
-  admin rights to read users. `list_space_members` and message senders fell
-  back to `users/<id>`, and `list_spaces` labelled every DM and group chat
-  "Unnamed Space". On that 403 the lookup now reads `viewType=domain_public`,
+  admin rights to read users, so member and sender lookups fell back to
+  `users/<id>`. On that 403 the lookup now reads `viewType=domain_public`,
   which returns the name and primary email of users the domain shares in its
-  directory; admins still read the admin view first, so hidden users resolve
-  for them. A DM or group chat label now leaves out the caller.
-- **DM and group chat labels never resolved.** `list_spaces` asked Chat for
-  members with `member.type = 'HUMAN'`, and Chat rejects single-quoted values
-  with `400 Invalid filter query`, so every unnamed space read "Unnamed Space".
-  The filter, and the examples in `list_space_members`, now use double quotes.
+  directory; admins still read the admin view first, so users hidden from the
+  directory resolve for them.
 - **`search_groups` rejected its own default.** Cloud Identity does not accept
   the `my_customer` alias the Admin SDK takes, so every call with the default
   `customer_id` returned `400 Request contains an invalid argument`. The alias
@@ -53,7 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Chat showed numeric ids instead of people.** `list_space_members` printed
   `users/<id>` verbatim, and `list_spaces` labelled every DM and group chat
   "Unnamed Space" because Chat sets `displayName` only on named spaces. Both now
-  resolve identities, and an unnamed DM or group chat is labelled by its members.
+  resolve identities, and an unnamed DM or group chat is labelled by its members
+  other than the caller. The `list_space_members` filter examples use the
+  double quotes Chat requires.
 - **Sender resolution never worked for colleagues.** `_resolve_sender` fell back
   to `people.get(people/<id>)`, which returns `200` with an empty person for
   anyone outside the caller's own contacts; the code read that empty result, fell

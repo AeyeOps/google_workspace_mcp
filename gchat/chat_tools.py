@@ -41,30 +41,34 @@ def _cache_sender(user_id: str, name: str) -> None:
 _directory_index: Dict[str, str] = {}
 
 
-async def _lookup_directory_user(directory_service, user_id: str) -> Optional[str]:
-    """Resolve a numeric user id to "Display Name <email>" via the Admin SDK.
+async def _get_directory_user(directory_service, user_key: str) -> Optional[dict]:
+    """Return the Admin SDK user record for an id or address, or None.
 
     The admin view also returns users hidden from the directory; a caller
     without admin rights gets 403 there and reads the domain's public view.
     """
-    if not directory_service or not user_id:
+    if not directory_service or not user_key:
         return None
     for view in ("admin_view", "domain_public"):
         try:
-            user = await asyncio.to_thread(
-                directory_service.users().get(userKey=user_id, viewType=view).execute
+            return await asyncio.to_thread(
+                directory_service.users().get(userKey=user_key, viewType=view).execute
             )
-            break
         except HttpError as e:
-            logger.debug(f"Directory lookup ({view}) failed for {user_id}: {e}")
+            logger.debug(f"Directory lookup ({view}) failed for {user_key}: {e}")
             if e.resp.status != 403:
                 return None
         except Exception as e:
-            logger.debug(f"Directory lookup error for {user_id}: {e}")
+            logger.debug(f"Directory lookup error for {user_key}: {e}")
             return None
-    else:
-        return None
+    return None
 
+
+async def _lookup_directory_user(directory_service, user_id: str) -> Optional[str]:
+    """Resolve a numeric user id to "Display Name <email>" via the Admin SDK."""
+    user = await _get_directory_user(directory_service, user_id)
+    if not user:
+        return None
     email = user.get("primaryEmail")
     name = (user.get("name") or {}).get("fullName")
     if name and email:
@@ -93,7 +97,7 @@ async def _resolve_user_id(directory_service, user_resource: str) -> str:
 
 
 async def _describe_unnamed_space(
-    chat_service, directory_service, space_id: str, space_type: str, caller_email: str
+    chat_service, directory_service, space_id: str, space_type: str, caller_id: Optional[str]
 ) -> str:
     """Label a DM or group chat by its other participants."""
     if space_type not in ("DIRECT_MESSAGE", "GROUP_CHAT") or not space_id:
@@ -111,12 +115,12 @@ async def _describe_unnamed_space(
 
     names = []
     for m in resp.get("memberships", []):
-        label = await _resolve_user_id(directory_service, (m.get("member") or {}).get("name", ""))
-        if not label or label.startswith("users/"):
+        member_name = (m.get("member") or {}).get("name", "")
+        if caller_id and member_name == f"users/{caller_id}":
             continue
-        if label.rsplit("<", 1)[-1].rstrip(">").casefold() == caller_email.casefold():
-            continue
-        names.append(label.split(" <")[0])
+        label = await _resolve_user_id(directory_service, member_name)
+        if label and not label.startswith("users/"):
+            names.append(label.split(" <")[0])
     if not names:
         return "Unnamed Space"
     return "DM: " + ", ".join(names) if space_type == "DIRECT_MESSAGE" else "Group: " + ", ".join(names)
@@ -256,6 +260,8 @@ async def list_spaces(
     if not spaces:
         return f"No Chat spaces found for type '{space_type}'."
 
+    caller = await _get_directory_user(directory_service, user_google_email)
+    caller_id = caller.get("id") if caller else None
     output = [f"Found {len(spaces)} Chat spaces (type: {space_type}):"]
     for space in spaces:
         space_id = space.get("name", "")
@@ -264,7 +270,7 @@ async def list_spaces(
         # identified by who is in it, so name it from its members — otherwise
         # every one of them reads "Unnamed Space" and the list is useless.
         space_name = space.get("displayName") or await _describe_unnamed_space(
-            chat_service, directory_service, space_id, space_type_actual, user_google_email
+            chat_service, directory_service, space_id, space_type_actual, caller_id
         )
         output.append(f"- {space_name} (ID: {space_id}, Type: {space_type_actual})")
 
